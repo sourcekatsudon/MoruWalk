@@ -8,6 +8,29 @@ using System.Reflection;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Collections.Generic;
+// Rendered frames belong to one GIF and one crop/size/filter configuration.
+sealed class FrameCache : IDisposable {
+ readonly Dictionary<int,Bitmap> frames=new Dictionary<int,Bitmap>();
+ readonly Queue<int> order=new Queue<int>();
+ public Bitmap Get(Image gif,int frame,Rectangle crop,int width,int height,bool flip,bool preview){
+  Bitmap b;
+  bool hit=frames.TryGetValue(frame,out b);
+  if(!hit||preview)gif.SelectActiveFrame(FrameDimension.Time,frame);
+  if(hit)return b;
+  int limit=Math.Min(512,48*1024*1024/(width*height*4));
+  while(order.Count>=Math.Max(1,limit)){
+   int oldest=order.Dequeue();frames[oldest].Dispose();frames.Remove(oldest);
+  }
+  b=new Bitmap(width,height);
+  using(Graphics g=Graphics.FromImage(b)){
+   g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+   g.DrawImage(gif,new Rectangle(Point.Empty,b.Size),crop,GraphicsUnit.Pixel);
+  }
+  if(flip)b.RotateFlip(RotateFlipType.RotateNoneFlipX);
+  frames.Add(frame,b);order.Enqueue(frame);return b;
+ }
+ public void Dispose(){foreach(Bitmap b in frames.Values)b.Dispose();frames.Clear();order.Clear();}
+}
 class Walk{
  public double x,y,u,v;
  public int edge,mode;
@@ -86,7 +109,34 @@ class Moru:Form{
  const string RK=@"Software\Microsoft\Windows\CurrentVersion\Run";
  Image gif;MemoryStream mem;
  int frame,count;int[] times;
- Bitmap sprite;
+ Bitmap sprite,clockImage;
+ string minute;
+ readonly FrameCache cache=new FrameCache();
+ readonly Label meter=new Label();
+ readonly Queue<Tuple<double,double>> samples=new Queue<Tuple<double,double>>();
+ double sampled=-1;
+ void Sample(double now){
+  if(now-sampled<1)return;
+  sampled=now;
+  using(Process proc=Process.GetCurrentProcess()){
+   double cpu=proc.TotalProcessorTime.TotalSeconds;
+   samples.Enqueue(Tuple.Create(now,cpu));
+   while(samples.Count>1&&now-samples.Peek().Item1>61)samples.Dequeue();
+   var first=samples.Peek();double span=now-first.Item1;
+   if(span>0)meter.Text=String.Format("CPU {0:F1}%  /  {1:F0}秒平均",100*(cpu-first.Item2)/span,span);
+  }
+ }
+ void Clock(){
+  string value=DateTime.Now.ToString("HH:mm");
+  if(value==minute)return;
+  minute=value;
+  if(clockImage==null)clockImage=new Bitmap(63,33);
+  using(Graphics g=Graphics.FromImage(clockImage))
+  using(Font f=new Font("Segoe UI",12,FontStyle.Bold)){
+   g.Clear(Color.LemonChiffon);g.DrawRectangle(Pens.SaddleBrown,0,0,62,32);
+   TextRenderer.DrawText(g,value,f,new Rectangle(0,0,62,32),Color.SaddleBrown,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+  }
+ }
  Point offset,anchor;bool selecting;
  Rectangle crop;
 
@@ -118,17 +168,12 @@ class Moru:Form{
   crop=new Rectangle(gif.Width*s[10]/100,gif.Height*s[11]/100,Math.Max(1,gif.Width*s[12]/100),Math.Max(1,gif.Height*s[13]/100));
   double k=(double)Math.Min(s[1],Math.Floor(Math.Min(m.r.Width,m.r.Height)*.65))/Math.Max(crop.Width,crop.Height);
   m.w=Math.Max(1,(int)(crop.Width*k));m.h=Math.Max(1,(int)(crop.Height*k));
-  Render();Save();
+  cache.Dispose();Render();Save();
  }
  void Render(){
-  if(sprite!=null)sprite.Dispose();
-  sprite=new Bitmap(Math.Max(1,m.w/(1+s[2])),Math.Max(1,m.h/(1+s[2])));
-  using(Graphics g=Graphics.FromImage(sprite)){
-   g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-   g.DrawImage(gif,new Rectangle(Point.Empty,sprite.Size),crop,GraphicsUnit.Pixel);
-  }
-  if(s[4]==1)sprite.RotateFlip(RotateFlipType.RotateNoneFlipX);
-  preview.Invalidate();
+  int k=1+s[2];
+  sprite=cache.Get(gif,frame,crop,Math.Max(1,m.w/k),Math.Max(1,m.h/k),s[4]==1,gui.Visible);
+  if(gui.Visible)preview.Invalidate();
  }
  void Draw(Graphics g,float x,float y,float edge,float scale){
   var state=g.Save();g.TranslateTransform(x,y);g.RotateTransform(90*edge);
@@ -138,25 +183,43 @@ class Moru:Form{
  }
  void Tick(object o,EventArgs e){
   double now=sw.Elapsed.TotalSeconds,dt=Math.Min(.075,now-last);last=now;
-  elapsed+=dt*1000;
-  if(elapsed>=times[frame]){elapsed-=times[frame];frame=(frame+1)%count;gif.SelectActiveFrame(FrameDimension.Time,frame);Render();}
-  m.Move(dt,s[0]);
-  double d=m.w*.44+76,f=1-Math.Exp(-11*dt);
-  nx+=(Walk.C(m.x-d*(-Math.Cos(m.angle)),m.r.Left+34,m.r.Right-34)-nx)*f;
-  ny+=(Walk.C(m.y-d*(-Math.Sin(m.angle)),m.r.Top+20,m.r.Bottom-20)-ny)*f;
-  int side=Math.Max(m.w,m.h)+260;
-  SetBounds((int)m.x-side/2,(int)m.y-side/2,side,side);
-  Invalidate();
+  Sample(now);
+  if(count>1){
+   elapsed+=dt*1000;
+   int prev=frame;
+   while(elapsed>=times[frame]){elapsed-=times[frame];frame=(frame+1)%count;}
+   if(prev!=frame)Render();
+  }
+  for(double left=dt;left>0;left-=.016)m.Move(Math.Min(.016,left),s[0]);
+  int radius=(int)Math.Ceiling(Math.Sqrt(m.w*m.w+m.h*m.h)/2);
+  int reach=s[3]==1?Math.Max(radius,(int)(m.w*.44+118)):radius;
+  if(s[3]==1){
+   Clock();
+   double d=m.w*.44+76,f=1-Math.Exp(-11*dt);
+   nx+=(Walk.C(m.x+d*Math.Cos(m.angle),m.r.Left+34,m.r.Right-34)-nx)*f;
+   ny+=(Walk.C(m.y+d*Math.Sin(m.angle),m.r.Top+20,m.r.Bottom-20)-ny)*f;
+   nx=Walk.C(nx,m.x-reach+34,m.x+reach-34);
+   ny=Walk.C(ny,m.y-reach+22,m.y+reach-22);
+  }else{nx=m.x;ny=m.y;}
+  const int slack=72;
+  int side=2*(reach+slack+2);
+  bool moved=Width!=side||Math.Abs(m.x-Left-side/2)>slack||Math.Abs(m.y-Top-side/2)>slack;
+  if(moved)SetBounds((int)Math.Round(m.x)-side/2,(int)Math.Round(m.y)-side/2,side,side);
+  int x=(int)Math.Round(m.x)-Left,y=(int)Math.Round(m.y)-Top;
+  Rectangle dirty=new Rectangle(x-radius-2,y-radius-2,2*radius+4,2*radius+4);
+  if(s[3]==1)dirty=Rectangle.Union(dirty,new Rectangle((int)nx-Left-34,(int)ny-Top-21,69,51));
+  if(moved)Invalidate();else Invalidate(Rectangle.Union(previous,dirty));
+  previous=dirty;
  }
+ Rectangle previous;
  protected override void OnPaint(PaintEventArgs e){
   if(sprite==null)return;
-  Graphics g=e.Graphics;int x=Width/2,y=Height/2;
-  if(s[3]==1){
+  Graphics g=e.Graphics;int x=(int)Math.Round(m.x)-Left,y=(int)Math.Round(m.y)-Top;
+  if(s[3]==1&&clockImage!=null){
    int a=(int)nx-Left,b=(int)ny-Top;
    using(Pen pen=new Pen(Color.SaddleBrown,2))g.DrawBezier(pen,x,y,x,y,a,b+26,a,b);
-   g.FillRectangle(Brushes.LemonChiffon,a-31,b-16,62,32);g.DrawRectangle(Pens.SaddleBrown,a-31,b-16,62,32);
+   g.DrawImageUnscaled(clockImage,a-31,b-16);
    g.FillRectangle(Brushes.BurlyWood,a-10,b-18,20,5);
-   using(Font f=new Font("Segoe UI",12,FontStyle.Bold))TextRenderer.DrawText(g,DateTime.Now.ToString("HH:mm"),f,new Rectangle(a-31,b-16,62,32),Color.SaddleBrown,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
   }
   Draw(g,x,y,(float)(m.angle*2/Math.PI),1);
  }
@@ -177,7 +240,7 @@ class Moru:Form{
   if(sw.Elapsed.TotalSeconds-stamp>.09)m.u=m.v=0;
   m.mode=2;Capture=false;
  }
- void Open(){gui.Show();gui.Activate();}
+ void Open(){gui.Show();Render();gui.Activate();}
  void Quit(){Save();tray.Visible=false;Application.Exit();}
  Moru(){
   bool fresh=!File.Exists(cfg);
@@ -191,9 +254,9 @@ class Moru:Form{
   tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);tray.Text="もるちゃんのおさんぽ";tray.Visible=true;
   tray.MouseClick+=(o,e)=>{if(e.Button==MouseButtons.Left)Open();};
   RefreshPet();m.x=m.r.Right-m.w;m.y=m.r.Bottom-m.h/2;nx=m.x;ny=m.y;
-  Build();timer.Interval=16;timer.Tick+=Tick;Tick(null,null);timer.Start();
+  Build();timer.Interval=40;timer.Tick+=Tick;Tick(null,null);timer.Start();
   Shown+=(o,e)=>{if(fresh)Open();};
-  FormClosed+=(o,e)=>tray.Dispose();
+  FormClosed+=(o,e)=>{timer.Stop();tray.Dispose();cache.Dispose();if(clockImage!=null)clockImage.Dispose();gif.Dispose();mem.Dispose();};
   Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=(o,e)=>BeginInvoke((Action)RefreshPet);
  }
  T Add<T>(T c,string name,int x,int y,int w,int h) where T:Control{
@@ -219,8 +282,8 @@ class Moru:Form{
   gui.StartPosition=FormStartPosition.CenterScreen;gui.BackColor=Color.White;gui.ForeColor=Color.FromArgb(20,37,29);
   gui.FormBorderStyle=FormBorderStyle.FixedSingle;gui.MaximizeBox=false;gui.ClientSize=new Size(530,674);
   gui.FormClosing+=(o,e)=>{if(e.CloseReason==CloseReason.UserClosing){e.Cancel=true;gui.Hide();}};
-  Add(new Label(),"もるちゃんのおさんぽ",22,14,380,38).Font=new Font("Yu Gothic UI",17,FontStyle.Bold);
-  Add(new Label(),"MORU   /   01",398,24,112,26).ForeColor=Color.SeaGreen;
+  Add(new Label(),"もるちゃんのおさんぽ",22,14,275,38).Font=new Font("Yu Gothic UI",17,FontStyle.Bold);
+  Add(meter,"CPU 計測中",303,24,220,26).ForeColor=Color.SeaGreen;
   Add(preview,"",24,61,482,130).BackColor=Color.FromArgb(235,247,236);
   preview.Paint+=(o,e)=>{
    Graphics g=e.Graphics;
