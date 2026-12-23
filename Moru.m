@@ -1,13 +1,36 @@
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#include <sys/resource.h>
 #import <math.h>
 #define D NSUserDefaults.standardUserDefaults
 #define R NSMakeRect
 #define P NSMakePoint
 #define A NSApplication.sharedApplication
-static NSWindow *pet,*tagWin,*panel;
+static NSWindow *pet,*panel;
 static NSStatusItem *status;
 static NSBitmapImageRep *rep;
 static NSImage *full,*pic;
+static CALayer *sprite,*paper;
+static CAShapeLayer *stringLayer;
+static NSCache *pictures;
+static NSTextField *meter;
+static double cpuTime(void){
+ struct rusage u={0};getrusage(RUSAGE_SELF,&u);
+ return u.ru_utime.tv_sec+u.ru_stime.tv_sec+1e-6*(u.ru_utime.tv_usec+u.ru_stime.tv_usec);
+}
+static void sampleCPU(double t){
+ static double wall[61],cpu[61],lastSample;
+ static int cursor,used;
+ if(t-lastSample<.995)return;
+ lastSample=t;wall[cursor]=t;cpu[cursor]=cpuTime();
+ if(used<60)used++;
+ int old=(cursor+61-used)%61;
+ if(wall[old]>0){
+  double span=t-wall[old];
+  meter.stringValue=[NSString stringWithFormat:@"CPU %.1f%%  /  %.0f秒平均",100*(cpu[cursor]-cpu[old])/span,span];
+ }
+ cursor=(cursor+1)%61;
+}
 static NSSlider *sl[3];
 static NSTextField *lab[3],*num[4];
 static NSButton *clockBox,*flip,*login;
@@ -76,6 +99,12 @@ static void motion(double dt){
  x=X;y=-Y;
 }
 static void render(void){
+ NSArray *cached=[pictures objectForKey:@(idx)];
+ if(cached){
+  pic=cached[0];delay=[cached[1] doubleValue];
+  if(panel.visible){full=cached[2];[preview setNeedsDisplay:YES];}
+  return;
+ }
  if(count>1)[rep setProperty:NSImageCurrentFrame withValue:@(idx)];
  delay=MAX(.02,[[rep valueForProperty:NSImageCurrentFrameDuration] doubleValue]);
  full=[[NSImage alloc]initWithCGImage:rep.CGImage size:NSMakeSize(rep.pixelsWide,rep.pixelsHigh)];
@@ -87,7 +116,8 @@ static void render(void){
  [full drawInRect:R(0,0,z.width,z.height) fromRect:R(cut.origin.x*full.size.width,cut.origin.y*full.size.height,cut.size.width*full.size.width,cut.size.height*full.size.height) operation:NSCompositingOperationCopy fraction:1];
  [NSGraphicsContext restoreGraphicsState];
  pic=[[NSImage alloc]initWithCGImage:bitmap.CGImage size:z];
- [preview setNeedsDisplay:YES];[pet.contentView setNeedsDisplay:YES];
+ [pictures setObject:@[pic,@(delay),full] forKey:@(idx) cost:4*(rep.pixelsWide*rep.pixelsHigh+z.width*z.height)];
+ if(panel.visible)[preview setNeedsDisplay:YES];
 }
 static void update(void){
  NSArray *arr=NSScreen.screens;NSInteger i=screens.indexOfSelectedItem;
@@ -101,7 +131,7 @@ static void update(void){
  [D setObject:NSStringFromRect(cut) forKey:@"crop"];
  [D setObject:@[@(sl[0].intValue),@(sl[1].intValue),@(sl[2].intValue),@(clockBox.state),@(flip.state),@(MAX(0,i))] forKey:@"opts"];
  for(int j=0;j<3;j++)lab[j].stringValue=[NSString stringWithFormat:@"%d %@",sl[j].intValue,@[@"pt/s",@"pt",@""][j]];
- render();
+ [pictures removeAllObjects];render();
 }
 static BOOL load(NSString *path){
  NSData *data=[NSData dataWithContentsOfFile:path];
@@ -124,23 +154,14 @@ static void draw(double X,double Y,double side,double factor){
 -(BOOL)acceptsFirstMouse:(NSEvent*)event{return YES;}
 -(void)drawRect:(NSRect)dirty{
  [[NSColor clearColor]setFill];NSRectFillUsingOperation(self.bounds,NSCompositingOperationCopy);
- if(self.kind==1){
-  NSPoint a=P(x-tagWin.frame.origin.x-(-cos(angle))*w*.43,y-tagWin.frame.origin.y-sin(angle)*w*.43),b=P(nx-tagWin.frame.origin.x,ny-tagWin.frame.origin.y);
-  NSBezierPath *path=[NSBezierPath bezierPath];[path moveToPoint:a];[path curveToPoint:b controlPoint1:a controlPoint2:P(b.x,b.y-25)];
-  [[NSColor brownColor]setStroke];path.lineWidth=1.5;[path stroke];
-  [[NSColor colorWithRed:1 green:.93 blue:.63 alpha:1]setFill];
-  NSBezierPath *paper=[NSBezierPath bezierPathWithRoundedRect:R(b.x-31,b.y-16,62,32) xRadius:3 yRadius:3];[paper fill];[paper stroke];
-  [[NSColor systemOrangeColor]setFill];NSRectFill(R(b.x-9,b.y+12,18,5));
-  static NSDateFormatter *formatter;if(!formatter){formatter=[NSDateFormatter new];formatter.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];formatter.dateFormat=@"HH:mm";}
-  [[formatter stringFromDate:[NSDate date]]drawAtPoint:P(b.x-23,b.y-10) withAttributes:@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.brownColor}];
- }else if(self.kind==2){
+ if(self.kind==2){
   [[NSColor colorWithRed:.90 green:.96 blue:.92 alpha:1]setFill];[[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12]fill];
   double f=MIN(210/full.size.width,120/full.size.height);
   fit=R(119-full.size.width*f/2,69-full.size.height*f/2,full.size.width*f,full.size.height*f);
   [full drawInRect:fit];[[NSColor systemGreenColor]setStroke];
   [NSBezierPath strokeRect:R(fit.origin.x+cut.origin.x*fit.size.width,fit.origin.y+cut.origin.y*fit.size.height,cut.size.width*fit.size.width,cut.size.height*fit.size.height)];
   draw(360,69,0,MIN(1,118/MAX(w,h)));
- }else draw(NSMidX(self.bounds),NSMidY(self.bounds),angle/HALF,1);
+ }
 }
 static NSPoint start;
 -(void)mouseDown:(NSEvent*)e{
@@ -170,11 +191,35 @@ static NSTextField *label(NSString *t,int X,int Y,int W){
 static NSButton *button(NSString *name,SEL action,int X,int Y,int W){
  return add([NSButton buttonWithTitle:name target:owner action:action],X,Y,W,34);
 }
-static NSWindow *layer(int k){
+static NSWindow *layer(void){
  NSWindow *win=[[NSWindow alloc]initWithContentRect:R(0,0,100,100) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
- win.backgroundColor=NSColor.clearColor;win.opaque=NO;win.hasShadow=NO;win.level=NSStatusWindowLevel;win.ignoresMouseEvents=k==1;
+ win.backgroundColor=NSColor.clearColor;win.opaque=NO;win.hasShadow=NO;win.level=NSStatusWindowLevel;win.ignoresMouseEvents=YES;win.animationBehavior=NSWindowAnimationBehaviorNone;
  win.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorIgnoresCycle;
- View *v=[View new];v.kind=k;win.contentView=v;return win;
+ View *v=[View new];win.contentView=v;
+ v.wantsLayer=YES;
+ stringLayer=[CAShapeLayer layer];stringLayer.fillColor=NULL;
+ stringLayer.strokeColor=NSColor.brownColor.CGColor;stringLayer.lineWidth=1.5;
+ paper=[CALayer layer];paper.bounds=R(0,0,64,40);
+ sprite=[CALayer layer];sprite.magnificationFilter=kCAFilterNearest;
+ [v.layer addSublayer:stringLayer];[v.layer addSublayer:paper];[v.layer addSublayer:sprite];
+ return win;
+}
+static void paintClock(void){
+ static long long minute=-1;
+ long long current=(long long)time(NULL)/60;
+ if(current==minute)return;
+ minute=current;
+ static NSDateFormatter *formatter;
+ if(!formatter){formatter=[NSDateFormatter new];formatter.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];formatter.dateFormat=@"HH:mm";}
+ formatter.timeZone=NSTimeZone.localTimeZone;
+ NSImage *image=[NSImage imageWithSize:NSMakeSize(64,40) flipped:NO drawingHandler:^BOOL(NSRect bounds){
+  [NSColor.brownColor setStroke];[[NSColor colorWithRed:1 green:.93 blue:.63 alpha:1] setFill];
+  NSBezierPath *p=[NSBezierPath bezierPathWithRoundedRect:R(1,4,62,32) xRadius:3 yRadius:3];[p fill];[p stroke];
+  [NSColor.systemOrangeColor setFill];NSRectFill(R(23,32,18,5));
+  [[formatter stringFromDate:NSDate.date] drawAtPoint:P(9,10) withAttributes:@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.brownColor}];
+  return YES;
+ }];
+ paper.contents=(__bridge id)[image CGImageForProposedRect:NULL context:nil hints:nil];
 }
 static void alert(NSString *msg){
  NSAlert *a=[NSAlert new];a.messageText=msg;[a runModal];
@@ -182,7 +227,7 @@ static void alert(NSString *msg){
 @interface Controller:NSObject<NSApplicationDelegate>
 @end
 @implementation Controller
--(void)show:(id)sender{[A activateIgnoringOtherApps:YES];[panel makeKeyAndOrderFront:nil];}
+-(void)show:(id)sender{[pictures removeAllObjects];render();[preview setNeedsDisplay:YES];[A activateIgnoringOtherApps:YES];[panel makeKeyAndOrderFront:nil];}
 -(BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)b{[self show:nil];return YES;}
 -(void)quit:(id)sender{[A terminate:nil];}
 -(void)change:(id)sender{update();}
@@ -212,17 +257,54 @@ static void alert(NSString *msg){
  if(!ok){login.state=!login.state;alert(@"自動起動の変更を保存できません。");}
 }
 -(void)tick:(id)sender{
- double t=now(),dt=MIN(.08,t-last);last=t;motion(dt);elapsed+=dt;
- if(elapsed>=delay){elapsed=fmod(elapsed,delay);idx=(idx+1)%count;render();}
- double a=ceil(fabs(cos(angle))*w+fabs(sin(angle))*h)+2,b=ceil(fabs(sin(angle))*w+fabs(cos(angle))*h)+2;
- [pet setFrame:R(round(x-a/2),round(y-b/2),a,b) display:YES];
- if(!clockBox.state){if(tagWin.visible)[tagWin orderOut:nil];nx=x;ny=y;return;}
- double f=1-exp(-11*dt),dist=w*.44+76;
- nx+=f*(clip(x-dist*(-cos(angle)),NSMinX(zone)+34,NSMaxX(zone)-34)-nx);
- ny+=f*(clip(y-dist*sin(angle),NSMinY(zone)+20,NSMaxY(zone)-20)-ny);
- [tagWin setFrame:NSInsetRect(R(MIN(x,nx),MIN(y,ny),fabs(nx-x),fabs(ny-y)),-w/2-36,-w/2-26) display:NO];
- [tagWin.contentView setNeedsDisplay:YES];
- if(!tagWin.visible)[tagWin orderWindow:NSWindowBelow relativeTo:pet.windowNumber];
+ static double lastNote;double t=now(),dt=MIN(.12,t-last);last=t;
+ sampleCPU(t);
+ while(dt>0){double z=MIN(.016,dt);motion(z);elapsed+=z;dt-=z;}
+ if(count>1){for(int i=0;i<7 && elapsed>=delay;i++){elapsed-=delay;idx=(idx+1)%count;render();}}
+ else elapsed=0;
+ // A fixed-size transparent tile moves only when the sprite uses up its travel margin.
+ double radius=ceil(hypot(w,h)*.5),reach=clockBox.state?MAX(radius,w*.44+116):radius;
+ double slack=96,side=2*(ceil(reach)+slack+2);
+ NSRect window=pet.frame;
+ if(window.size.width!=side||fabs(NSMidX(window)-x)>slack||fabs(NSMidY(window)-y)>slack){
+  window=R(round(x-side*.5),round(y-side*.5),side,side);
+  if(pet.frame.size.width!=side)[pet setFrame:window display:NO];
+  else [pet setFrameOrigin:window.origin];
+  window=pet.frame;
+ }
+ double c=cos(angle),s=sin(angle),px=x-window.origin.x,py=y-window.origin.y;
+ NSPoint mouse=NSEvent.mouseLocation;
+ double mx=mouse.x-x,my=mouse.y-y;
+ BOOL pass=mode!=1 && (fabs(mx*c-my*s)>w*.5||fabs(mx*s+my*c)>h*.5);
+ if(pet.ignoresMouseEvents!=pass)pet.ignoresMouseEvents=pass;
+ [CATransaction begin];[CATransaction setDisableActions:YES];
+ static NSImage *displayed;
+ if(displayed!=pic){
+  sprite.contents=(__bridge id)[pic CGImageForProposedRect:NULL context:nil hints:nil];
+  displayed=pic;
+ }
+ sprite.bounds=R(0,0,w,h);sprite.position=P(px,py);
+ sprite.affineTransform=CGAffineTransformScale(CGAffineTransformMakeRotation(-angle),flip.state?-1:1,1);
+ paper.hidden=stringLayer.hidden=!clockBox.state;
+ if(clockBox.state){
+  paintClock();
+  double f=1-exp(-11*MIN(.12,t-lastNote)),dist=w*.44+76;
+  nx+=f*(clip(x+dist*c,NSMinX(zone)+34,NSMaxX(zone)-34)-nx);
+  ny+=f*(clip(y-dist*s,NSMinY(zone)+20,NSMaxY(zone)-20)-ny);
+  nx=clip(nx,x-reach+34,x+reach-34);ny=clip(ny,y-reach+22,y+reach-22);
+  NSPoint b=P(nx-window.origin.x,ny-window.origin.y);
+  paper.position=b;
+  double ax=px+c*w*.43,ay=py-s*w*.43;
+  stringLayer.position=P(ax,ay);
+  double rx=round(b.x-ax),ry=round(b.y-ay);
+  static double prevX=1e6,prevY=1e6;
+  if(rx!=prevX||ry!=prevY){
+   CGMutablePathRef path=CGPathCreateMutable();
+   CGPathMoveToPoint(path,NULL,0,0);CGPathAddCurveToPoint(path,NULL,0,0,rx,ry-25,rx,ry);
+   stringLayer.path=path;CGPathRelease(path);prevX=rx;prevY=ry;
+  }
+ }else{nx=x;ny=y;}
+ lastNote=t;[CATransaction commit];
 }
 -(void)displays:(id)sender{
  NSInteger prev=MAX(0,screens.indexOfSelectedItem);[screens removeAllItems];
@@ -245,7 +327,7 @@ static void alert(NSString *msg){
  panel=[[NSWindow alloc]initWithContentRect:R(0,0,530,644) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
  panel.title=@"MoruWalk";panel.releasedWhenClosed=NO;[panel center];
  label(@"もるちゃんのおさんぽ",24,600,390).font=[NSFont boldSystemFontOfSize:20];
- label(@"MORU  /  01",418,597,98).textColor=NSColor.systemGreenColor;
+ meter=label(@"CPU 計測中",303,597,212);meter.textColor=NSColor.systemGreenColor;meter.alignment=NSTextAlignmentRight;
  View *p=[View new];p.kind=2;preview=add(p,24,454,482,138);
  label(@"左の絵をドラッグで切り抜き",42,426,230);label(@"表示プレビュー",331,426,160);
  button(@"GIFを開く",@selector(pick:),20,392,155);button(@"切り抜き解除",@selector(reset:),184,392,160);button(@"もるに戻す",@selector(restore:),350,392,160);
@@ -273,11 +355,11 @@ static void alert(NSString *msg){
  NSString *file=[D stringForKey:@"file"];
  if(!file.length||!load(file)){if(file.length)cut=NSZeroRect;if(!load(asset)){alert(@"Moru.gif が見つかりません。");[A terminate:nil];return;}}
  if(NSIsEmptyRect(cut))cut=R(0,0,1,1);
- pet=layer(0);tagWin=layer(1);update();
+ pictures=[NSCache new];pictures.totalCostLimit=48*1024*1024;pictures.countLimit=512;pet=layer();update();
  nx=x=NSMaxX(zone)-w;ny=y=NSMinY(zone)+h/2;
  last=now();[self tick:nil];[pet orderFrontRegardless];
  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(displays:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
- [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:1.0/60 target:self selector:@selector(tick:) userInfo:nil repeats:YES] forMode:NSRunLoopCommonModes];
+ [NSRunLoop.mainRunLoop addTimer:[NSTimer timerWithTimeInterval:1.0/25 target:self selector:@selector(tick:) userInfo:nil repeats:YES] forMode:NSRunLoopCommonModes];
  if(![D boolForKey:@"welcome"]){[self show:nil];[D setBool:YES forKey:@"welcome"];}
 }
 @end
