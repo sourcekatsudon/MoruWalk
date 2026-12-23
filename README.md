@@ -37,10 +37,11 @@
 
 ### Windows
 
-.NET Framework の C# コンパイラが使えるコマンドプロンプトで実行します。
+Windows で .NET Framework 4.8 Developer Pack を用意し、Visual Studio の開発者コマンドプロンプトで実行します。Mono の実行用ライブラリでビルドすると、Windows では Queue<T> の参照先が合わずに起動に失敗します。
 
 ```bat
-csc /target:winexe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /resource:Moru.gif,Moru.gif /win32icon:icon.ico /out:MoruWalk.exe Moru.cs
+set "FX=%ProgramFiles(x86)%\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
+csc /noconfig /nostdlib+ /target:winexe /optimize+ /codepage:65001 /r:"%FX%\mscorlib.dll" /r:"%FX%\System.dll" /r:"%FX%\System.Windows.Forms.dll" /r:"%FX%\System.Drawing.dll" /resource:Moru.gif,Moru.gif /win32icon:icon.ico /out:MoruWalk-Lite.exe Moru.cs
 ```
 
 ### macOS
