@@ -1,0 +1,50 @@
+# もるちゃんのおさんぽ · MoruWalk
+
+![歩くもるちゃん](Moru.gif)
+
+画面のふちを時計回りに、ひたすらおさんぽ。四隅はカーブに沿ってくるりと回ります。つまんで投げると何度か弾んで、何事もなかったように歩き出します。
+
+## ダウンロード · v0.3
+
+| OS | ダウンロード | 使い方 |
+| --- | --- | --- |
+| Windows | [MoruWalk-R.exe](https://github.com/sourcekatsudon/MoruWalk/releases/download/v0.3/MoruWalk-R.exe) | 保存したい場所に置いて起動。Windows Forms と .NET Framework を使用します。 |
+| macOS 11以降（Apple Silicon・Intel） | [MoruWalk-R.dmg](https://github.com/sourcekatsudon/MoruWalk/releases/download/v0.3/MoruWalk-R.dmg) | ディスクイメージを開き、MoruWalk.app を「アプリケーション」にコピーして起動します。 |
+
+試作版です。Windows 版は未署名、Mac 版はアドホック署名のみで Apple の公証は受けていません。OS によっては起動を制限されます。歩行とバウンドの計算をテストしています。両 OS の実機での GUI・自動起動は未検証です。[SHA-256 チェックサム](SHA256SUMS.txt)
+
+## 遊び方
+
+- **つまむ**　ドラッグして離すと落下します。横に振って離すと、その勢いで飛びます。
+- **時計をつける**　お尻から糸で引っ張る付箋に、今の時刻を表示します。
+- **好みに合わせる**　歩く速さ、表示サイズ、モザイクの強さを調整できます。
+- **別の GIF で歩く**　「GIFを開く」で選び、左のプレビューをドラッグして切り抜きます。左向きでその場歩きする透過 GIF がおすすめです。右向きの画像は左右反転できます。
+- **歩く範囲を変える**　モニターを選び、左・上・幅・高さを画面に対する割合で指定して「範囲を適用」を押します。
+
+初回起動時に設定画面が開きます。閉じてもおさんぽは続きます。もるちゃんの右クリック、Windows の通知領域、Mac のメニューバーから設定と終了を選べます。
+
+ログイン時の自動起動は初期設定でオフです。オンにした場合は移動・削除の前に設定で解除してください。Windows は現在のユーザーの Run キー、Mac はユーザーの LaunchAgents に登録します。
+
+## ソースからビルド
+
+リポジトリ直下で実行します。
+
+### Windows
+
+.NET Framework の C# コンパイラが使えるコマンドプロンプトで実行します。
+
+```bat
+csc /target:winexe /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /resource:Moru.gif,Moru.gif /win32icon:icon.ico /out:MoruWalk.exe Moru.cs
+```
+
+### macOS
+
+Xcode Command Line Tools を使って手元の Mac 用にビルドできます。
+
+```sh
+mkdir -p MoruWalk.app/Contents/MacOS MoruWalk.app/Contents/Resources
+cp Info.plist MoruWalk.app/Contents/
+cp Moru.gif Moru.icns MoruWalk.app/Contents/Resources/
+xcrun clang -O2 -fobjc-arc -fblocks -framework Cocoa -framework CoreGraphics Moru.m -o MoruWalk.app/Contents/MacOS/MoruWalk
+codesign --force --sign - MoruWalk.app
+```
